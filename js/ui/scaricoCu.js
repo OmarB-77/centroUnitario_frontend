@@ -55,10 +55,10 @@ import { validaQuantita, validaDestinazione } from "../domain/validation.js";
 import { quantitaInBase, UNITA_BASE, UNITA_CARICO } from "../domain/units.js";
 import { iconaBarcode, impostaIconaBottone } from "./_icone.js";
 import {
-  avviaScansione,
-  fermaScansione,
+  startScan,
+  stopScan,
   scansioneAttiva,
-  ScannerError,
+  messaggioErroreScanner,
 } from "../scanner.js";
 
 /** Id del contenitore DOM usato dallo scanner live. */
@@ -509,33 +509,26 @@ export function mount(container) {
     impostaIconaBottone(btnScanner, "stop");
     btnScanner.setAttribute("aria-label", "Ferma la scansione");
     btnScanner.title = "Ferma scansione";
-    try {
-      await avviaScansione(ID_SCANNER, {
-        onRisultato: (testo) => {
-          // Lettura valida: impostiamo il codice e tentiamo la selezione.
-          inputCodice.value = testo;
-          fermaScannerSicuro();
-          selezionaProdotto(testo);
-        },
-      });
-      stato.scannerOn = true;
-    } catch (e) {
-      stato.scannerOn = false;
-      scannerBox.hidden = true;
-      impostaIconaBottone(btnScanner, "barcode");
-      btnScanner.setAttribute("aria-label", "Avvia la scansione del codice con la fotocamera");
-      btnScanner.title = "Avvia scansione";
-      const msg =
-        e instanceof ScannerError
-          ? e.message
-          : "Scanner non disponibile. Inserisci il codice manualmente.";
-      mostraMessaggio(msg, "errore");
-    }
+    stato.scannerOn = true;
+    await startScan(
+      ID_SCANNER,
+      (testo) => {
+        // Lettura valida: lo scanner si è già fermato; selezioniamo il prodotto.
+        inputCodice.value = testo;
+        fermaScannerSicuro();
+        selezionaProdotto(testo);
+      },
+      (codice) => {
+        // TIMEOUT / CAMERA_ERROR / LIBRARY_ERROR: ripristina UI e spiega.
+        fermaScannerSicuro();
+        mostraMessaggio(messaggioErroreScanner(codice), "errore");
+      },
+    );
   }
 
   async function fermaScannerSicuro() {
     try {
-      await fermaScansione();
+      await stopScan();
     } catch {
       /* no-op */
     }

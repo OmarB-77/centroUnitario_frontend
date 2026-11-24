@@ -17,9 +17,9 @@
 //        in caso di permesso negato / nessuna camera / libreria non caricabile;
 //      - select nativa per scegliere la fotocamera; la preferenza è persistita
 //        in localStorage con salvaCameraPreferita(id);
-//      - la preselezione usa l'euristica pura scegliCameraPredefinita(cameras,
-//        cameraPreferita()) così da onorare la preferenza salvata o, in sua
-//        assenza, la camera posteriore (R15.6).
+//      - la select mostra la preferenza salvata; l'opzione "Automatica" rimuove
+//        la preferenza e fa usare la fotocamera posteriore (R15.6). Lo scanner
+//        legge la preferenza da localStorage ad ogni avvio.
 //
 // CONVENZIONI
 //   - DOM costruito via el()/createElement; i valori dal device (label camera)
@@ -34,7 +34,6 @@ import {
   enumeraCamere,
   cameraPreferita,
   salvaCameraPreferita,
-  scegliCameraPredefinita,
 } from "../scanner.js";
 import { el, svuota, areaMessaggi, mostraMessaggio } from "./_dom.js";
 
@@ -200,7 +199,15 @@ export function mount(container) {
     const id = selectCamera.value;
     if (typeof id === "string" && id !== "") {
       salvaCameraPreferita(id);
-      mostraMessaggio(msgCamera, "Fotocamera preferita salvata.", "successo");
+      mostraMessaggio(msgCamera, "Fotocamera salvata.", "successo");
+    } else {
+      // "Automatica": nessuna preferenza, lo scanner userà la posteriore.
+      salvaCameraPreferita(null);
+      mostraMessaggio(
+        msgCamera,
+        "Preferenza rimossa: verrà usata la fotocamera posteriore.",
+        "successo",
+      );
     }
   });
 
@@ -228,16 +235,25 @@ export function mount(container) {
    */
   function popolaSelect(cameras) {
     svuota(selectCamera);
-    for (const cam of cameras) {
-      const opt = el("option", { value: cam.id });
-      // Label dal device → sempre via textContent (anti-XSS).
-      opt.textContent = cam.label && cam.label !== "" ? cam.label : "Fotocamera senza nome";
-      selectCamera.appendChild(opt);
-    }
-    selectCamera.disabled = cameras.length === 0;
 
-    const scelta = scegliCameraPredefinita(cameras, cameraPreferita());
-    if (scelta) selectCamera.value = scelta;
+    // Prima voce: nessuna preferenza → fotocamera posteriore (default dello scanner).
+    const automatica = el("option", { value: "" });
+    automatica.textContent = "Automatica (fotocamera posteriore)";
+    selectCamera.appendChild(automatica);
+
+    cameras.forEach((cam, indice) => {
+      const opt = el("option", { value: cam.id });
+      // Label dal device → sempre via textContent (anti-XSS). Prima del
+      // permesso le label possono essere vuote: ripiego "Fotocamera N".
+      opt.textContent = cam.label && cam.label !== "" ? cam.label : `Fotocamera ${indice + 1}`;
+      selectCamera.appendChild(opt);
+    });
+    selectCamera.disabled = false;
+
+    // Mostra la preferenza salvata solo se quel device esiste ancora: gli id
+    // possono cambiare (permessi resettati, browser aggiornato).
+    const salvata = cameraPreferita();
+    selectCamera.value = salvata && cameras.some((c) => c.id === salvata) ? salvata : "";
   }
 
   /**

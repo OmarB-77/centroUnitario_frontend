@@ -35,10 +35,10 @@ import {
 } from "../api/prodotti.js";
 import { listaPuntiDiPrelievo } from "../api/puntiPrelievo.js";
 import {
-  avviaScansione,
-  fermaScansione,
+  startScan,
+  stopScan,
   scansioneAttiva,
-  ScannerError,
+  messaggioErroreScanner,
 } from "../scanner.js";
 import { iconaBarcode, impostaIconaBottone } from "./_icone.js";
 import {
@@ -336,7 +336,7 @@ export function mount(container) {
   /** Ferma lo scanner (se attivo) e ripristina il bottone/box. Best-effort. */
   async function fermaScannerCodice() {
     try {
-      await fermaScansione();
+      await stopScan();
     } catch {
       /* no-op: lo stop è best-effort */
     }
@@ -357,26 +357,23 @@ export function mount(container) {
     impostaIconaBottone(btnScannerCodice, "stop");
     btnScannerCodice.setAttribute("aria-label", "Ferma la scansione");
     btnScannerCodice.title = "Ferma scansione";
-    try {
-      await avviaScansione(ID_SCANNER_CODICE, {
-        onRisultato: (testo) => {
-          // Lettura valida: riempiamo il campo codice e spegniamo lo scanner.
-          controlli.codice.value = testo;
-          erroriInline["p-codice"].hidden = true;
-          svuota(erroriInline["p-codice"]);
-          controlli.codice.removeAttribute("aria-invalid");
-          fermaScannerCodice();
-        },
-      });
-      stato.scannerOn = true;
-    } catch (err) {
-      await fermaScannerCodice();
-      const msg =
-        err instanceof ScannerError
-          ? err.message
-          : "Scanner non disponibile. Inserisci il codice manualmente.";
-      mostraBanner(msg, "errore");
-    }
+    stato.scannerOn = true;
+    await startScan(
+      ID_SCANNER_CODICE,
+      (testo) => {
+        // Lettura valida: riempiamo il campo codice (lo scanner è già fermo).
+        controlli.codice.value = testo;
+        erroriInline["p-codice"].hidden = true;
+        svuota(erroriInline["p-codice"]);
+        controlli.codice.removeAttribute("aria-invalid");
+        fermaScannerCodice();
+      },
+      (codice) => {
+        // TIMEOUT / CAMERA_ERROR / LIBRARY_ERROR: ripristina UI e spiega.
+        fermaScannerCodice();
+        mostraBanner(messaggioErroreScanner(codice), "errore");
+      },
+    );
   }
 
   btnScannerCodice.addEventListener("click", () => {

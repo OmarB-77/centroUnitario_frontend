@@ -47,10 +47,10 @@ import { giacenzaArmadi } from "../api/giacenze.js";
 import { lookupPerCodice } from "../domain/scanner_lookup.js";
 import { validaQuantita } from "../domain/validation.js";
 import {
-  avviaScansione,
-  fermaScansione,
+  startScan,
+  stopScan,
   scansioneAttiva,
-  ScannerError,
+  messaggioErroreScanner,
 } from "../scanner.js";
 import { el, svuota, areaMessaggi, mostraMessaggio } from "./_dom.js";
 import { iconaBarcode, impostaIconaBottone } from "./_icone.js";
@@ -316,7 +316,7 @@ export function mount(container, opzioni = {}) {
    */
   async function fermaScannerSicuro() {
     try {
-      await fermaScansione();
+      await stopScan();
     } catch {
       /* no-op */
     }
@@ -359,29 +359,23 @@ export function mount(container, opzioni = {}) {
     btn.setAttribute("aria-label", "Ferma la scansione");
     btn.title = "Ferma scansione";
 
-    try {
-      await avviaScansione(id, {
-        onRisultato: (testo) => {
-          inputCodice.value = testo;
-          fermaScannerSicuro();
-          selezionaProdotto(modalita, testo);
-        },
-      });
-      stato.scannerOn = true;
-      stato.scannerId = id;
-    } catch (e) {
-      stato.scannerOn = false;
-      stato.scannerId = null;
-      box.hidden = true;
-      impostaIconaBottone(btn, "barcode");
-      btn.setAttribute("aria-label", "Avvia la scansione del codice con la fotocamera");
-      btn.title = "Avvia scansione";
-      const msg =
-        e instanceof ScannerError
-          ? e.message
-          : "Scanner non disponibile. Inserisci il codice manualmente.";
-      mostraMessaggio(messaggi, msg, "errore");
-    }
+    // Il box è già visibile (richiesto dalla libreria prima dello start).
+    stato.scannerOn = true;
+    stato.scannerId = id;
+    await startScan(
+      id,
+      (testo) => {
+        // Lettura valida: lo scanner si è già fermato da solo.
+        inputCodice.value = testo;
+        fermaScannerSicuro();
+        selezionaProdotto(modalita, testo);
+      },
+      (codice) => {
+        // TIMEOUT / CAMERA_ERROR / LIBRARY_ERROR: ripristina UI e spiega.
+        fermaScannerSicuro();
+        mostraMessaggio(messaggi, messaggioErroreScanner(codice), "errore");
+      },
+    );
   }
 
   // ---- Selezione prodotto (lookup puro) -----------------------------------

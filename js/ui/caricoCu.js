@@ -26,7 +26,7 @@
 //
 // CICLO DI VITA: mount(container) monta la UI e restituisce una funzione di
 // unmount; lo scanner viene SEMPRE fermato in fase di unmount e dopo una
-// scansione andata a buon fine (fermaScansione è idempotente).
+// scansione andata a buon fine (stopScan è idempotente).
 
 import { listaProdotti } from "../api/prodotti.js";
 import { caricoCu } from "../api/movimentiCu.js";
@@ -37,7 +37,12 @@ import {
   validaUnitaInserimento,
   validaCampiScadenza,
 } from "../domain/validation.js";
-import { avviaScansione, fermaScansione, ScannerError } from "../scanner.js";
+import {
+  startScan,
+  stopScan,
+  scansioneAttiva,
+  messaggioErroreScanner,
+} from "../scanner.js";
 import { iconaBarcode } from "./_icone.js";
 
 // Id del contenitore DOM in cui lo scanner monta lo stream video.
@@ -345,35 +350,33 @@ export function mount(container) {
   async function chiudiScanner() {
     boxScanner.hidden = true;
     scannerInCorso = false;
-    await fermaScansione();
+    await stopScan();
   }
 
   async function apriScanner() {
+    // Il pulsante funziona da interruttore: se la scansione è già in corso la chiude.
+    if (scannerInCorso || scansioneAttiva()) {
+      await chiudiScanner();
+      return;
+    }
     mostraFeedback(null);
     boxScanner.hidden = false;
     scannerInCorso = true;
-    try {
-      await avviaScansione(ID_SCANNER, {
-        onRisultato: (testo) => {
-          // Scrive il codice letto nell'input e tenta la selezione.
-          inputCodice.value = testo;
-          const ok = selezionaDaCodice(testo);
-          // Ferma lo scanner dopo una lettura andata a buon fine (R: stop dopo scansione).
-          if (ok) {
-            chiudiScanner();
-          }
-        },
-      });
-    } catch (err) {
-      // Fallback: su errore camera/libreria resta l'inserimento manuale.
-      boxScanner.hidden = true;
-      scannerInCorso = false;
-      const msg =
-        err instanceof ScannerError
-          ? err.message
-          : "Scanner non disponibile: inserisci il codice manualmente.";
-      mostraErroreCampo(errCodice, msg);
-    }
+    await startScan(
+      ID_SCANNER,
+      (testo) => {
+        // Lettura valida: lo scanner si è già fermato. Scrive il codice letto
+        // nell'input, tenta la selezione e chiude il box.
+        inputCodice.value = testo;
+        chiudiScanner();
+        selezionaDaCodice(testo);
+      },
+      (codice) => {
+        // TIMEOUT / CAMERA_ERROR / LIBRARY_ERROR: resta l'inserimento manuale.
+        chiudiScanner();
+        mostraErroreCampo(errCodice, messaggioErroreScanner(codice));
+      },
+    );
   }
 
   /** Validazione client complessiva prima dell'invio. */
@@ -504,8 +507,8 @@ export function mount(container) {
       /* no-op */
     }
     if (scannerInCorso) {
-      // Best-effort; fermaScansione è idempotente e asincrona.
-      fermaScansione();
+      // Best-effort; stopScan è idempotente e asincrona.
+      stopScan();
       scannerInCorso = false;
     }
     container.textContent = "";

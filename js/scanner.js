@@ -1,114 +1,84 @@
 // js/scanner.js
 //
-// Scanner_Barcode live (R15.1, R15.4, R15.5, R15.6, R15.7).
+// Scanner barcode/QR LIVE dalla fotocamera (R15.1, R15.4-R15.7), basato su
+// `html5-qrcode` 2.3.8. Segue la ricetta collaudata in
+// .kiro/steering/scansione-barcode-camera.md.
 //
-// Integra la libreria `html5-qrcode` in modalità SCANSIONE LIVE dalla
-// fotocamera (stream in tempo reale). È ESCLUSA per progetto la lettura di
-// codici da foto/immagini caricate: qui NON si usano `Html5Qrcode.scanFile`
-// né input di tipo file. Solo stream dalla camera (R15.4).
+// Contratto pubblico:
+//   startScan(containerId, onSuccess, onError, formats = DEFAULT_FORMATS)
+//   stopScan()
 //
-// Responsabilità del modulo:
-//   - enumerare le fotocamere disponibili (enumeraCamere);
-//   - gestire la preferenza di fotocamera persistita in localStorage
-//     (cameraPreferita / salvaCameraPreferita) con default sulla camera
-//     POSTERIORE quando non c'è preferenza salvata (R15.5, R15.6);
-//   - avviare/fermare la scansione live (avviaScansione / fermaScansione)
-//     chiamando una callback `onRisultato(testo)` ad ogni lettura;
-//   - fallire con un errore chiaro (in italiano) quando la libreria non è
-//     disponibile o non c'è accesso alla fotocamera, così che la UI possa
-//     offrire il fallback all'inserimento manuale del codice (R15.7).
+//   - onSuccess(testo): chiamata UNA sola volta alla prima lettura valida, dopo
+//     aver fermato lo scanner (la fotocamera si spegne da sola).
+//   - onError(codice): 'TIMEOUT' (nessun codice letto entro 30 s),
+//     'CAMERA_ERROR' (la camera non parte) o 'LIBRARY_ERROR' (libreria non
+//     caricabile, es. offline). In tutti i casi lo scanner è già fermo.
 //
-// SEPARAZIONE LOGICA PURA / EFFETTI
-//   La libreria `html5-qrcode`, la fotocamera e `localStorage` sono dipendenze
-//   reali del browser e NON sono unit-testabili in isolamento qui. L'unica
-//   logica realmente verificabile — l'euristica di scelta della fotocamera
-//   predefinita — è estratta nella funzione PURA ed esportata
-//   `scegliCameraPredefinita(cameras, preferenza)`, priva di effetti collaterali
-//   e quindi testabile con Vitest.
+// Regole di robustezza:
+//   - stato in variabili di modulo (activeScanner, activeTimeoutId);
+//   - startScan ferma SEMPRE l'eventuale scansione precedente (evita due
+//     istanze sullo stesso stream: causa tipica di "camera in uso");
+//   - stopScan è sicuro da chiamare sempre, anche senza scansione attiva;
+//   - la camera preferita (localStorage) è tentata per prima; se fallisce si
+//     ripiega su { facingMode: "environment" } (i deviceId possono cambiare);
+//   - senza preferenza si usa la camera POSTERIORE, non "la prima della lista".
 //
-// IMPORT DELLA LIBRERIA
-//   `html5-qrcode` è importata come build ESM da CDN con versione PINNATA.
-//   L'import è dinamico così che il semplice caricamento del modulo (es. per
-//   usare la funzione pura o la gestione della preferenza) non richieda la rete
-//   né la libreria: la dipendenza è risolta solo all'avvio effettivo della
-//   scansione.
+// Solo scansione LIVE: nessun uso di scanFile né di input immagine (R15.4).
+//
+// NOTA sulla libreria: l'import è DINAMICO così il semplice caricamento di
+// questo modulo (importato da tutte le schermate) non dipende dalla rete: se la
+// CDN non è raggiungibile l'app si avvia comunque e lo scanner segnala
+// 'LIBRARY_ERROR', lasciando l'inserimento manuale del codice.
+
+/** Build ESM di html5-qrcode con VERSIONE PINNATA (non usare tag mobili). */
+export const HTML5_QRCODE_ESM_URL =
+  "https://cdn.jsdelivr.net/npm/html5-qrcode@2.3.8/+esm";
+
+/** Chiave di localStorage con l'id della fotocamera scelta in Impostazioni. */
+export const CHIAVE_CAMERA_PREFERITA = "preferred_camera_id";
+
+/** Secondi di scansione senza esito dopo i quali la camera viene spenta. */
+export const TIMEOUT_SCANSIONE_MS = 30000;
 
 /**
- * URL della build ESM di html5-qrcode, con VERSIONE PINNATA.
- * Pinnare la major (2.x) protegge da breaking change inattesi della CDN.
+ * Valori numerici di Html5QrcodeSupportedFormats (verificati sul sorgente della
+ * 2.3.8). NON usare valori a memoria: CODE_39 = 3 (1 è AZTEC).
  */
-export const HTML5_QRCODE_ESM_URL = "https://esm.sh/html5-qrcode@2.3.8";
-
-/** Chiave di localStorage per la preferenza di fotocamera (R15.5). */
-export const CHIAVE_CAMERA_PREFERITA = "centro-unitario-camera";
-
-// Parole chiave (case-insensitive) che, se presenti nella label del device,
-// identificano tipicamente la fotocamera POSTERIORE. Su Android/iOS le label
-// contengono spesso "back"/"rear"; "environment" è il termine dello standard
-// MediaDevices per la camera rivolta verso l'ambiente.
-const PAROLE_CHIAVE_POSTERIORE = ["back", "rear", "environment", "posteriore"];
+export const FORMATI = Object.freeze({
+  QR_CODE: 0,
+  CODE_39: 3,
+  CODE_128: 5,
+  ITF: 8,
+  EAN_13: 9,
+  EAN_8: 10,
+  UPC_A: 14,
+  UPC_E: 15,
+});
 
 /**
- * Indica se la label di una fotocamera suggerisce che sia la camera posteriore.
- * @param {string} [label]
- * @returns {boolean}
+ * Formati decodificati di default: i codici a barre lineari più comuni nelle
+ * etichette di magazzino più il QR. Meno formati = decodifica più veloce e meno
+ * falsi positivi: restringere se le etichette usano un solo tipo.
  */
-function sembraPosteriore(label) {
-  if (typeof label !== "string") return false;
-  const l = label.toLowerCase();
-  return PAROLE_CHIAVE_POSTERIORE.some((k) => l.includes(k));
-}
+export const DEFAULT_FORMATS = Object.freeze([
+  FORMATI.QR_CODE,
+  FORMATI.CODE_39,
+  FORMATI.CODE_128,
+  FORMATI.ITF,
+  FORMATI.EAN_13,
+  FORMATI.EAN_8,
+  FORMATI.UPC_A,
+  FORMATI.UPC_E,
+]);
 
 /**
- * Euristica PURA di scelta della fotocamera predefinita.
- *
- * Priorità:
- *   1. se `preferenza` è valorizzata ed esiste tra le camere disponibili,
- *      vince la preferenza salvata dall'utente (R15.6);
- *   2. altrimenti si sceglie la prima camera la cui label sembra POSTERIORE
- *      (euristica "back"/"rear"/"environment"/"posteriore") (R15.6);
- *   3. altrimenti si ripiega sulla prima camera disponibile;
- *   4. se non ci sono camere, restituisce null.
- *
- * Nota: una preferenza che non corrisponde ad alcuna camera presente viene
- * IGNORATA (il device potrebbe non essere più disponibile), ricadendo sulle
- * regole 2–3.
- *
- * Modulo/funzione PURA: nessun accesso a DOM, rete, fotocamera o localStorage.
- *
- * @param {Array<{id: string, label?: string}>} cameras elenco camere {id,label}
- * @param {string|null|undefined} [preferenza] id camera preferito (se presente)
- * @returns {string|null} id della camera scelta, oppure null se nessuna camera
- */
-export function scegliCameraPredefinita(cameras, preferenza) {
-  if (!Array.isArray(cameras) || cameras.length === 0) {
-    return null;
-  }
-
-  // 1) Preferenza esplicita, se ancora presente tra le camere disponibili.
-  if (typeof preferenza === "string" && preferenza !== "") {
-    const match = cameras.find((c) => c && c.id === preferenza);
-    if (match) return match.id;
-  }
-
-  // 2) Prima camera che sembra posteriore.
-  const posteriore = cameras.find((c) => c && sembraPosteriore(c.label));
-  if (posteriore) return posteriore.id;
-
-  // 3) Ripiego sulla prima camera disponibile.
-  const prima = cameras.find((c) => c && typeof c.id === "string");
-  return prima ? prima.id : null;
-}
-
-/**
- * Errore specifico dello scanner, con messaggi in italiano adatti alla UI.
- * `codice` consente alla UI di distinguere i casi (es. per attivare subito il
- * fallback manuale su `no-camera`/`permesso-negato`).
+ * Errore con messaggio in italiano adatto alla UI (usato da enumeraCamere).
+ * `codice`: 'no-libreria' | 'no-camera' | 'permesso-negato' | 'generico'.
  */
 export class ScannerError extends Error {
   /**
    * @param {string} message messaggio in italiano
-   * @param {string} codice codice macchina ('no-libreria'|'no-camera'|'permesso-negato'|'non-avviato'|'generico')
+   * @param {string} [codice]
    */
   constructor(message, codice = "generico") {
     super(message);
@@ -117,19 +87,22 @@ export class ScannerError extends Error {
   }
 }
 
-/** Riferimento al localStorage, con guardia per ambienti che non lo espongono. */
+// ---------------------------------------------------------------------------
+// Preferenza fotocamera (localStorage)
+// ---------------------------------------------------------------------------
+
+/** localStorage con guardia per ambienti che non lo espongono (privacy mode). */
 function storage() {
   try {
     return typeof localStorage !== "undefined" ? localStorage : null;
   } catch {
-    // Alcuni contesti (es. privacy mode) lanciano all'accesso: trattiamo come assente.
     return null;
   }
 }
 
 /**
- * Legge dalla persistenza l'id della fotocamera preferita (R15.5/R15.6).
- * @returns {string|null} id salvato, oppure null se assente/non disponibile
+ * Id della fotocamera preferita salvata in Impostazioni.
+ * @returns {string|null}
  */
 export function cameraPreferita() {
   const s = storage();
@@ -139,9 +112,9 @@ export function cameraPreferita() {
 }
 
 /**
- * Salva (o azzera) nella persistenza l'id della fotocamera preferita (R15.5).
- * @param {string|null} id id della camera da memorizzare; null/'' per rimuovere
- * @returns {boolean} true se l'operazione è stata applicata, false se lo storage non è disponibile
+ * Salva (o rimuove, con null/'') l'id della fotocamera preferita.
+ * @param {string|null} id
+ * @returns {boolean} false se lo storage non è disponibile
  */
 export function salvaCameraPreferita(id) {
   const s = storage();
@@ -154,71 +127,76 @@ export function salvaCameraPreferita(id) {
   return true;
 }
 
-// Istanza corrente di Html5Qrcode (una scansione live per volta) e id del
-// contenitore in uso. Mantenuti a livello di modulo per supportare
-// avvia/ferma senza che il chiamante gestisca lo stato della libreria.
-let _istanza = null;
-let _elementIdCorrente = null;
+// ---------------------------------------------------------------------------
+// Caricamento libreria
+// ---------------------------------------------------------------------------
+
+let libreriaCache = null;
 
 /**
- * Carica dinamicamente la libreria html5-qrcode dalla CDN (versione pinnata).
- * Isola l'import per poter restituire un errore chiaro se la libreria non è
- * raggiungibile/caricabile (es. offline, CDN bloccata).
- *
- * @returns {Promise<{Html5Qrcode: Function}>}
- * @throws {ScannerError} codice 'no-libreria' se l'import fallisce o l'export manca
+ * Carica (una volta sola) la classe Html5Qrcode dalla CDN.
+ * @returns {Promise<Function>} la classe Html5Qrcode
+ * @throws se la libreria non è caricabile
  */
 async function caricaLibreria() {
-  let mod;
-  try {
-    mod = await import(/* @vite-ignore */ HTML5_QRCODE_ESM_URL);
-  } catch {
-    throw new ScannerError(
-      "Impossibile caricare la libreria di scansione. Verifica la connessione e riprova, oppure inserisci il codice manualmente.",
-      "no-libreria",
-    );
-  }
+  if (libreriaCache) return libreriaCache;
+  const mod = await import(/* @vite-ignore */ HTML5_QRCODE_ESM_URL);
   const Html5Qrcode = mod?.Html5Qrcode ?? mod?.default?.Html5Qrcode;
   if (typeof Html5Qrcode !== "function") {
-    throw new ScannerError(
-      "Libreria di scansione non valida. Inserisci il codice manualmente.",
-      "no-libreria",
-    );
+    throw new Error("Html5Qrcode non esportata dal modulo");
   }
-  return { Html5Qrcode };
+  libreriaCache = Html5Qrcode;
+  return Html5Qrcode;
 }
 
 /**
- * Enumera le fotocamere disponibili sul dispositivo (R15.6).
+ * Classifica un errore di accesso alla fotocamera.
+ * @param {unknown} err
+ * @returns {"permesso-negato"|"no-camera"}
+ */
+function classificaErroreCamera(err) {
+  const nome = err && typeof err === "object" ? String(err.name || "") : "";
+  const testo = typeof err === "string" ? err : "";
+  if (
+    nome === "NotAllowedError" ||
+    nome === "SecurityError" ||
+    /permission/i.test(testo)
+  ) {
+    return "permesso-negato";
+  }
+  return "no-camera";
+}
+
+/**
+ * Elenca le fotocamere del dispositivo (chiede il permesso all'utente).
+ * Da chiamare su gesto utente (pagina Impostazioni).
  *
- * Avvolge `Html5Qrcode.getCameras()` normalizzandone l'output in
- * `{ id, label }`. Richiede che l'utente conceda il permesso fotocamera: in
- * caso di diniego/assenza viene lanciato uno ScannerError adeguato così che la
- * UI possa proporre il fallback manuale (R15.7).
- *
- * @returns {Promise<Array<{id: string, label: string}>>} elenco camere
+ * @returns {Promise<Array<{id: string, label: string}>>}
  * @throws {ScannerError} 'no-libreria' | 'permesso-negato' | 'no-camera'
  */
 export async function enumeraCamere() {
-  const { Html5Qrcode } = await caricaLibreria();
+  let Html5Qrcode;
+  try {
+    Html5Qrcode = await caricaLibreria();
+  } catch {
+    throw new ScannerError(
+      "Impossibile caricare la libreria di scansione. Verifica la connessione e riprova.",
+      "no-libreria",
+    );
+  }
 
   let devices;
   try {
     devices = await Html5Qrcode.getCameras();
   } catch (err) {
-    // getCameras fallisce tipicamente quando il permesso è negato o non ci sono
-    // dispositivi/API disponibili: lo trattiamo come "nessuna camera usabile".
     throw new ScannerError(
-      "Accesso alla fotocamera negato o non disponibile. Puoi inserire il codice manualmente.",
+      "Accesso alla fotocamera negato o non disponibile. Consenti l'accesso alla fotocamera nelle impostazioni del browser e riprova.",
       classificaErroreCamera(err),
     );
   }
 
   if (!Array.isArray(devices) || devices.length === 0) {
-    throw new ScannerError(
-      "Nessuna fotocamera disponibile. Puoi inserire il codice manualmente.",
-      "no-camera",
-    );
+    throw new ScannerError("Nessuna fotocamera disponibile su questo dispositivo.", "no-camera");
   }
 
   return devices.map((d) => ({
@@ -227,153 +205,191 @@ export async function enumeraCamere() {
   }));
 }
 
-/**
- * Classifica un errore di accesso alla fotocamera in un codice ScannerError.
- * @param {unknown} err
- * @returns {string} 'permesso-negato' | 'no-camera'
- */
-function classificaErroreCamera(err) {
-  const nome = err && typeof err === "object" ? String(err.name || "") : "";
-  if (nome === "NotAllowedError" || nome === "SecurityError") {
-    return "permesso-negato";
-  }
-  return "no-camera";
-}
+// ---------------------------------------------------------------------------
+// Scansione live
+// ---------------------------------------------------------------------------
+
+/** Istanza Html5Qrcode attiva (una sola per volta) e timeout di sicurezza. */
+let activeScanner = null;
+let activeTimeoutId = null;
 
 /**
- * Avvia la scansione LIVE dalla fotocamera all'interno dell'elemento indicato.
- *
- * Usa `Html5Qrcode.start` con, in ordine di priorità:
- *   - `cameraId` esplicito passato dal chiamante;
- *   - altrimenti un vincolo `{ facingMode: "environment" }` per preferire la
- *     fotocamera posteriore senza dover enumerare i device (R15.6).
- * Non viene mai usata `scanFile` né alcun input immagine: SOLO stream (R15.4).
- *
- * Ad ogni lettura valida invoca `onRisultato(testoDecodificato)`. Gli errori di
- * decodifica frame-by-frame (nessun codice nel frame) sono ignorati: non sono
- * errori operativi.
- *
- * @param {string} elementId id del contenitore DOM in cui montare lo stream
- * @param {{ onRisultato: (testo: string) => void, cameraId?: string, fps?: number, qrbox?: number|{width:number,height:number} }} opzioni
- * @returns {Promise<void>}
- * @throws {ScannerError} 'no-libreria' | 'no-camera' | 'permesso-negato' | 'generico'
+ * Contatore di "generazioni": ogni stopScan/startScan lo incrementa, così una
+ * startScan ancora in corso (await della libreria o della camera) si accorge di
+ * essere stata superata/annullata e non lascia la camera accesa.
  */
-export async function avviaScansione(elementId, opzioni = {}) {
-  const { onRisultato, cameraId, fps = 10, qrbox = 250 } = opzioni;
+let generazione = 0;
 
-  if (typeof elementId !== "string" || elementId === "") {
-    throw new ScannerError(
-      "Elemento contenitore dello scanner non valido.",
-      "generico",
-    );
-  }
-  if (typeof onRisultato !== "function") {
-    throw new ScannerError(
-      "Callback di risultato dello scanner mancante.",
-      "generico",
-    );
-  }
-
-  // Una sola scansione live alla volta: fermiamo l'eventuale precedente.
-  if (_istanza) {
-    await fermaScansione();
-  }
-
-  const { Html5Qrcode } = await caricaLibreria();
-
-  let istanza;
+/** Ferma e libera un'istanza, ignorando gli errori (può essere già ferma). */
+async function fermaIstanza(scanner) {
+  if (!scanner) return;
   try {
-    istanza = new Html5Qrcode(elementId);
+    await scanner.stop();
   } catch {
-    throw new ScannerError(
-      "Impossibile inizializzare lo scanner sull'elemento indicato.",
-      "generico",
-    );
+    /* già fermo o mai avviato */
   }
-
-  // Sorgente camera: id esplicito oppure vincolo "environment" (posteriore).
-  const sorgente =
-    typeof cameraId === "string" && cameraId !== ""
-      ? cameraId
-      : { facingMode: "environment" };
-
-  const config = { fps, qrbox };
-
-  const onScanSuccess = (decodedText) => {
-    try {
-      onRisultato(decodedText);
-    } catch {
-      // Non lasciamo che un errore della callback interrompa lo stream.
-    }
-  };
-
-  // Callback di errore per frame SENZA codice: va ignorata (è il flusso normale
-  // della scansione live frame-by-frame), altrimenti la libreria logga a raffica.
-  const onScanFailure = () => {};
-
   try {
-    await istanza.start(sorgente, config, onScanSuccess, onScanFailure);
-  } catch (err) {
-    // Pulizia best-effort dell'istanza non avviata.
-    try {
-      await istanza.clear();
-    } catch {
-      /* no-op */
-    }
-    throw new ScannerError(
-      "Impossibile avviare la scansione dalla fotocamera. Verifica i permessi o inserisci il codice manualmente.",
-      classificaErroreCamera(err),
-    );
-  }
-
-  _istanza = istanza;
-  _elementIdCorrente = elementId;
-}
-
-/**
- * Ferma la scansione live in corso e libera le risorse (stream + DOM montato).
- *
- * È idempotente: se nessuna scansione è attiva non fa nulla e non lancia.
- *
- * @returns {Promise<void>}
- */
-export async function fermaScansione() {
-  const istanza = _istanza;
-  if (!istanza) return;
-
-  // Azzeriamo subito lo stato di modulo per evitare doppie chiamate concorrenti.
-  _istanza = null;
-  _elementIdCorrente = null;
-
-  try {
-    await istanza.stop();
+    await scanner.clear?.();
   } catch {
-    // stop() può lanciare se lo scanner è già fermo: lo ignoriamo.
-  }
-  try {
-    await istanza.clear();
-  } catch {
-    // clear() può lanciare se il DOM è già stato smontato: lo ignoriamo.
+    /* DOM già smontato */
   }
 }
 
 /**
- * Indica se è attualmente in corso una scansione live.
+ * Messaggio in italiano per un codice d'errore di startScan, da mostrare
+ * nella UI (con invito all'inserimento manuale del codice).
+ * @param {"TIMEOUT"|"CAMERA_ERROR"|"LIBRARY_ERROR"|string} codice
+ * @returns {string}
+ */
+export function messaggioErroreScanner(codice) {
+  switch (codice) {
+    case "TIMEOUT":
+      return "Nessun codice letto entro 30 secondi: la fotocamera è stata spenta. Riprova avvicinando il codice oppure inseriscilo a mano.";
+    case "LIBRARY_ERROR":
+      return "Impossibile caricare lo scanner (connessione assente?). Inserisci il codice a mano.";
+    default:
+      return "Impossibile avviare la fotocamera. Consenti l'accesso alla fotocamera nelle impostazioni del browser oppure inserisci il codice a mano.";
+  }
+}
+
+/**
+ * Indica se è in corso (o in avvio) una scansione.
  * @returns {boolean}
  */
 export function scansioneAttiva() {
-  return _istanza !== null;
+  return activeScanner !== null;
+}
+
+/**
+ * Ferma la scansione, azzera il timeout e l'istanza. Sicuro da chiamare sempre.
+ * @returns {Promise<void>}
+ */
+export async function stopScan() {
+  generazione += 1;
+  if (activeTimeoutId !== null) {
+    clearTimeout(activeTimeoutId);
+    activeTimeoutId = null;
+  }
+  const scanner = activeScanner;
+  activeScanner = null;
+  await fermaIstanza(scanner);
+}
+
+/**
+ * Avvia la scansione live nel contenitore indicato.
+ *
+ * Il contenitore deve essere un <div> con id, VISIBILE (non display:none) al
+ * momento della chiamata: mostrarlo prima di chiamare startScan.
+ *
+ * @param {string} containerId id del <div> in cui montare lo stream
+ * @param {(testo: string) => void} onSuccess prima lettura valida (scanner già fermo)
+ * @param {(codice: "TIMEOUT"|"CAMERA_ERROR"|"LIBRARY_ERROR") => void} onError
+ * @param {number[]} [formats] valori di Html5QrcodeSupportedFormats
+ * @returns {Promise<void>} risolta quando lo scanner è partito (o ha fallito)
+ */
+export async function startScan(
+  containerId,
+  onSuccess,
+  onError,
+  formats = DEFAULT_FORMATS,
+) {
+  // Evita due istanze attive sullo stesso stream ("camera in uso").
+  await stopScan();
+  const mia = ++generazione;
+  const annullata = () => mia !== generazione;
+
+  let Html5Qrcode;
+  try {
+    Html5Qrcode = await caricaLibreria();
+  } catch {
+    if (!annullata()) onError?.("LIBRARY_ERROR");
+    return;
+  }
+  if (annullata()) return;
+
+  // Camera: prima la preferita (se c'è), poi sempre il ripiego sulla posteriore.
+  const preferita = cameraPreferita();
+  const tentativi = preferita
+    ? [{ deviceId: { exact: preferita } }, { facingMode: "environment" }]
+    : [{ facingMode: "environment" }];
+
+  // formatsToSupport va nel COSTRUTTORE: html5-qrcode 2.3.8 lo ignora se lo si
+  // passa a start().
+  const formatiCopia = Array.isArray(formats) ? [...formats] : [...DEFAULT_FORMATS];
+  const scanConfig = {
+    fps: 10,
+    qrbox: { width: 250, height: 250 },
+    formatsToSupport: formatiCopia,
+  };
+
+  let scanner = null;
+  let avviato = false;
+
+  for (const cameraConfig of tentativi) {
+    if (annullata()) return;
+
+    scanner = new Html5Qrcode(containerId, {
+      formatsToSupport: formatiCopia,
+      verbose: false,
+    });
+    activeScanner = scanner;
+
+    // Prima lettura valida: spegne tutto e poi avvisa la pagina, una volta sola.
+    let gestita = false;
+    const istanza = scanner;
+    const onDecoded = async (testo) => {
+      if (gestita || istanza !== activeScanner) return;
+      gestita = true;
+      await stopScan();
+      onSuccess?.(testo);
+    };
+    // Frame senza codice: non è un errore, la libreria lo invoca di continuo.
+    const onFrame = () => {};
+
+    try {
+      await scanner.start(cameraConfig, scanConfig, onDecoded, onFrame);
+      avviato = true;
+      break;
+    } catch {
+      // Questo tentativo è fallito: libera l'istanza e prova il successivo.
+      if (activeScanner === istanza) activeScanner = null;
+      await fermaIstanza(istanza);
+      scanner = null;
+    }
+  }
+
+  if (!avviato) {
+    if (!annullata()) onError?.("CAMERA_ERROR");
+    return;
+  }
+
+  // stopScan() chiamata mentre la camera partiva: non lasciarla accesa.
+  if (annullata()) {
+    if (activeScanner === scanner) activeScanner = null;
+    await fermaIstanza(scanner);
+    return;
+  }
+
+  // Timeout di sicurezza: senza, la camera resterebbe accesa all'infinito.
+  activeTimeoutId = setTimeout(() => {
+    activeTimeoutId = null;
+    void stopScan();
+    onError?.("TIMEOUT");
+  }, TIMEOUT_SCANSIONE_MS);
 }
 
 export default {
   HTML5_QRCODE_ESM_URL,
   CHIAVE_CAMERA_PREFERITA,
+  TIMEOUT_SCANSIONE_MS,
+  FORMATI,
+  DEFAULT_FORMATS,
   ScannerError,
-  scegliCameraPredefinita,
   cameraPreferita,
   salvaCameraPreferita,
   enumeraCamere,
-  avviaScansione,
-  fermaScansione,
+  startScan,
+  stopScan,
   scansioneAttiva,
+  messaggioErroreScanner,
 };

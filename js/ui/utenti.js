@@ -28,6 +28,7 @@ import {
   creaUtente,
   cambiaRuolo,
   eliminaUtente,
+  impostaNotificheEmail,
 } from "../api/utenti.js";
 import { RUOLI } from "../roles.js";
 import {
@@ -283,6 +284,30 @@ export async function mount(container) {
     await ricarica();
   }
 
+  // --- Notifiche email per riga ---------------------------------------------
+  async function onCambiaNotifiche(utente, casella) {
+    const attivo = casella.checked;
+    casella.disabled = true;
+    const risultato = await impostaNotificheEmail(utente.id, attivo);
+    casella.disabled = false;
+    if (!risultato.ok) {
+      // Ripristina lo stato effettivo sul server.
+      casella.checked = !attivo;
+      mostraMessaggio(messaggi, risultato.error, "errore");
+      return;
+    }
+    utente.notifiche_email = risultato.data;
+    casella.checked = risultato.data;
+    const nome = utente.display_name || utente.id;
+    mostraMessaggio(
+      messaggi,
+      risultato.data
+        ? `Email di riepilogo attivata per "${nome}".`
+        : `Email di riepilogo disattivata per "${nome}".`,
+      "successo",
+    );
+  }
+
   // --- Eliminazione con conferma --------------------------------------------
   async function onElimina(utente) {
     const nome = utente.display_name || utente.id;
@@ -345,9 +370,29 @@ export async function mount(container) {
         onClick: () => onElimina(u),
       });
 
+      // Flag email di riepilogo giornaliera (checkbox nativa).
+      const casellaNotifiche = el("input", {
+        type: "checkbox",
+        checked: u.notifiche_email === true,
+        attrs: {
+          "aria-label": `Email di riepilogo giornaliera per ${u.display_name || u.id}`,
+        },
+      });
+      casellaNotifiche.addEventListener("change", () =>
+        onCambiaNotifiche(u, casellaNotifiche),
+      );
+
       return el("li", { class: "ut-item" }, [
         el("div", { class: "ut-item-dati" }, [etichettaNome, etichettaId]),
         el("div", { class: "ut-item-azioni" }, [
+          el(
+            "label",
+            {
+              class: "ut-item-notifiche",
+              attrs: { title: "Riceve l'email giornaliera con carenze e scadenze" },
+            },
+            [casellaNotifiche, el("span", { text: "Email riepilogo" })],
+          ),
           el("label", { class: "ut-item-ruolo" }, [
             el("span", { class: "ut-item-ruolo-label", text: "Ruolo" }),
             sel,

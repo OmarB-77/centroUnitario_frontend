@@ -32,7 +32,8 @@ import { SUPABASE_URL, SUPABASE_ANON_KEY } from "../config.js";
 import { ok, errore, mappaErroreDb } from "./_errori.js";
 
 const TABELLA_USERS = "users";
-const COLONNE_USERS = "id, ruolo, display_name, created_at, created_by";
+const COLONNE_USERS =
+  "id, ruolo, display_name, notifiche_email, created_at, created_by";
 const NOME_FUNZIONE = "gestione-utenti";
 
 /**
@@ -261,9 +262,47 @@ export async function eliminaUtente(userId) {
   });
 }
 
+/**
+ * Attiva o disattiva l'email di riepilogo giornaliera per un utente.
+ * Passa dalla RPC `imposta_notifiche_email` (SECURITY DEFINER), che rifiuta
+ * i chiamanti non Admin: la tabella `users` non è scrivibile dal client.
+ * @param {string} userId id dell'utente
+ * @param {boolean} attivo nuovo valore del flag
+ * @returns {Promise<import('./_errori.js').RisultatoApi>} data = valore salvato
+ */
+export async function impostaNotificheEmail(userId, attivo) {
+  if (typeof userId !== "string" || userId.trim() === "") {
+    return errore("Identificativo utente mancante.");
+  }
+  if (typeof attivo !== "boolean") {
+    return errore("Valore delle notifiche non valido.");
+  }
+  try {
+    const { data, error } = await supabase.rpc("imposta_notifiche_email", {
+      p_user_id: userId,
+      p_attivo: attivo,
+    });
+    if (error) {
+      if (error.code === "42501") {
+        return errore("Operazione riservata agli Admin: permessi insufficienti.", {
+          code: error.code,
+        });
+      }
+      if (error.code === "P0002") {
+        return errore("Utente non trovato.", { code: error.code });
+      }
+      return mappaErroreDb(error, { entita: "le notifiche dell'utente" });
+    }
+    return ok(data === true);
+  } catch (e) {
+    return errore("Impossibile aggiornare le notifiche dell'utente.");
+  }
+}
+
 export default {
   listaUtenti,
   creaUtente,
   cambiaRuolo,
   eliminaUtente,
+  impostaNotificheEmail,
 };

@@ -549,6 +549,17 @@ legend {
   gap: 0.2rem;
 }
 
+/* Flag "Email riepilogo": checkbox e testo in riga, alti come la select
+   ruolo (42px) per restare allineati in basso con gli altri controlli. */
+.ut-item-notifiche {
+  display: flex;
+  align-items: center;
+  gap: 0.4rem;
+  min-height: 42px;
+  font-size: 0.88rem;
+  font-weight: 400;
+  cursor: pointer;
+}
 .ut-item-ruolo-label {
   font-size: 0.78rem;
   color: var(--colore-testo-tenue);

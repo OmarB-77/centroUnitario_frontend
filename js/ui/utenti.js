@@ -383,8 +383,12 @@ export async function mount(container) {
       );
 
       return el("li", { class: "ut-item" }, [
-        el("div", { class: "ut-item-dati" }, [etichettaNome, etichettaId]),
-        el("div", { class: "ut-item-azioni" }, [
+        // La casella sta nella colonna dati, sotto nome e id: nella colonna
+        // azioni, insieme a select ruolo e cestino, sbordava dalla card su
+        // telefono.
+        el("div", { class: "ut-item-dati" }, [
+          etichettaNome,
+          etichettaId,
           el(
             "label",
             {
@@ -393,6 +397,8 @@ export async function mount(container) {
             },
             [casellaNotifiche, el("span", { text: "Email riepilogo" })],
           ),
+        ]),
+        el("div", { class: "ut-item-azioni" }, [
           el("label", { class: "ut-item-ruolo" }, [
             el("span", { class: "ut-item-ruolo-label", text: "Ruolo" }),
             sel,

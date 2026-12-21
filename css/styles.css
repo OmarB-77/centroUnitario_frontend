@@ -536,6 +536,33 @@ legend {
   align-items: flex-end;
 }
 
+/* Telefono: la riga ruolo + cestino va a capo sotto i dati e occupa tutta la
+   larghezza della card; la select si restringe, il cestino resta fisso.
+   Senza questo la colonna (flex-shrink: 0) sbordava dalla card. */
+.ut-item-azioni {
+  flex: 1 1 100%;
+  flex-wrap: nowrap;
+  min-width: 0;
+}
+.ut-item-azioni .ut-item-ruolo {
+  flex: 1 1 auto;
+  min-width: 0;
+}
+.ut-item-azioni .ut-ruolo {
+  min-width: 0;
+}
+@media (min-width: 768px) {
+  .ut-item-azioni {
+    flex: 0 0 auto;
+  }
+  .ut-item-azioni .ut-item-ruolo {
+    flex: 0 0 auto;
+  }
+  .ut-item-azioni .ut-ruolo {
+    min-width: 10rem;
+  }
+}
+
 /* Cestino alla stessa altezza della select ruolo (42px) per un allineamento
    pulito della riga. */
 .ut-item-azioni .btn-elimina {
@@ -549,13 +576,14 @@ legend {
   gap: 0.2rem;
 }
 
-/* Flag "Email riepilogo": checkbox e testo in riga, alti come la select
-   ruolo (42px) per restare allineati in basso con gli altri controlli. */
+/* Flag "Email riepilogo" sotto nome e id. inline-flex + align-self:start:
+   l'area cliccabile resta quella di casella e testo, non tutta la riga. */
 .ut-item-notifiche {
-  display: flex;
+  display: inline-flex;
   align-items: center;
+  align-self: flex-start;
   gap: 0.4rem;
-  min-height: 42px;
+  margin-top: 0.35rem;
   font-size: 0.88rem;
   font-weight: 400;
   cursor: pointer;

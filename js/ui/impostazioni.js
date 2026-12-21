@@ -1,7 +1,7 @@
 // js/ui/impostazioni.js
 //
 // Schermata IMPOSTAZIONI personali, accessibile a tutti gli utenti autenticati
-// (R4.5, R15.5, R15.6). Due sezioni indipendenti:
+// (R4.5, R15.5, R15.6). Sezioni indipendenti (la terza solo per Admin):
 //
 //   1. CAMBIO PASSWORD (R4.5/R4.6)
 //      - due campi password (nuova + conferma);
@@ -21,6 +21,10 @@
 //        la preferenza e fa usare la fotocamera posteriore (R15.6). Lo scanner
 //        legge la preferenza da localStorage ad ogni avvio.
 //
+//   3. KEEPALIVE SUPABASE (solo Admin)
+//      - data/ora dell'ultimo keepalive letta da `stato_keepalive` su Supabase
+//        (RLS: riga visibile solo all'Admin); avviso se in ritardo.
+//
 // CONVENZIONI
 //   - DOM costruito via el()/createElement; i valori dal device (label camera)
 //     sono inseriti SEMPRE via textContent (anti-XSS);
@@ -29,7 +33,10 @@
 //   - mount(container) restituisce una funzione di CLEANUP (rimozione del DOM
 //     montato) per coerenza con il resto della shell.
 
-import { cambioPassword, PASSWORD_MIN, PASSWORD_MAX } from "../auth.js";
+import { cambioPassword, getRuoloCorrente, PASSWORD_MIN, PASSWORD_MAX } from "../auth.js";
+import { RUOLI } from "../roles.js";
+import { ultimoKeepalive } from "../api/keepalive.js";
+import { descriviKeepalive } from "../domain/keepalive.js";
 import {
   enumeraCamere,
   cameraPreferita,
@@ -293,12 +300,88 @@ export function mount(container) {
 
   inNuova.focus();
 
+  // Sezione 3 (solo Admin) — aggiunta in modo asincrono dopo aver risolto il ruolo.
+  // Guard lato UI: la riga di stato_keepalive è comunque restituita solo
+  // all'Admin dalla policy RLS.
+  montaSezioneKeepalive(radice);
+
   // Cleanup: rimuove il DOM montato dalla schermata.
   return function cleanup() {
     if (radice.parentNode) {
       radice.parentNode.removeChild(radice);
     }
   };
+}
+
+/**
+ * Sezione "Keepalive Supabase" (solo Admin): mostra quando il workflow
+ * GitHub Actions ha eseguito l'ultimo keepalive, letto da Supabase.
+ * @param {HTMLElement} radice radice della schermata
+ */
+async function montaSezioneKeepalive(radice) {
+  let ruolo;
+  try {
+    ruolo = await getRuoloCorrente();
+  } catch (_e) {
+    return;
+  }
+  // La schermata potrebbe essere stata smontata nel frattempo.
+  if (ruolo !== RUOLI.ADMIN || !radice.isConnected) return;
+
+  const msg = areaMessaggi();
+  const valore = el("p", { class: "imp-keepalive-valore", text: "Caricamento…" });
+  const btnAggiorna = el("button", {
+    type: "button",
+    class: "btn-secondario",
+    text: "Aggiorna",
+    on: { click: () => carica() },
+  });
+
+  radice.appendChild(
+    el("section", { class: "imp-sezione imp-sezione--keepalive" }, [
+      el("h3", { text: "Keepalive Supabase" }),
+      el("p", {
+        class: "imp-hint",
+        text: "Ultima esecuzione del keepalive automatico (GitHub Actions, lunedì e giovedì).",
+      }),
+      msg,
+      valore,
+      el("div", { class: "azioni" }, [btnAggiorna]),
+    ]),
+  );
+
+  async function carica() {
+    btnAggiorna.disabled = true;
+    mostraMessaggio(msg, "", "info");
+    try {
+      const r = await ultimoKeepalive();
+      if (!r.ok) {
+        valore.textContent = "—";
+        mostraMessaggio(msg, r.error, "errore");
+        return;
+      }
+      const d = r.data ? descriviKeepalive(r.data.ultimoPing) : null;
+      if (!d) {
+        valore.textContent = "Nessun keepalive registrato.";
+        return;
+      }
+      valore.textContent = `${d.dataOra} (${d.trascorso})`;
+      if (d.inRitardo) {
+        mostraMessaggio(
+          msg,
+          "Il keepalive non viene eseguito da più di 4 giorni: controlla il workflow su GitHub Actions.",
+          "errore",
+        );
+      }
+    } catch (_e) {
+      valore.textContent = "—";
+      mostraMessaggio(msg, "Impossibile leggere lo stato del keepalive.", "errore");
+    } finally {
+      btnAggiorna.disabled = false;
+    }
+  }
+
+  await carica();
 }
 
 export default { mount };
